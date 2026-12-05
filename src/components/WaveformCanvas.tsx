@@ -5,6 +5,7 @@ interface WaveformCanvasProps {
   active: boolean;
   width?: number;
   height?: number;
+  accentRgb?: string;
 }
 
 const BAR_COUNT = 20;
@@ -14,10 +15,12 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   active,
   width = 200,
   height = 40,
+  accentRgb = '45, 212, 191',
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const ampRef = useRef<number>(amplitude);
   const activeRef = useRef<boolean>(active);
+  const accentRef = useRef<string>(accentRgb);
 
   useEffect(() => {
     ampRef.current = amplitude;
@@ -26,6 +29,10 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
   useEffect(() => {
     activeRef.current = active;
   }, [active]);
+
+  useEffect(() => {
+    accentRef.current = accentRgb;
+  }, [accentRgb]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -76,7 +83,7 @@ export const WaveformCanvas: React.FC<WaveformCanvasProps> = ({
         const r = barWidth / 2;
         const alpha = Math.min(1, Math.max(0.58, (150 + (h / maxHeight) * 105) / 255));
 
-        ctx.fillStyle = `rgba(255, 23, 68, ${alpha.toFixed(2)})`;
+        ctx.fillStyle = `rgba(${accentRef.current}, ${alpha.toFixed(2)})`;
         ctx.beginPath();
         ctx.roundRect(x, y, barWidth, h, r);
         ctx.fill();

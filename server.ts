@@ -342,28 +342,41 @@ async function startServer() {
             return;
           }
           if (isSpeaking) return;
-          liveSession.sendRealtimeInput({
-            audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
-          });
+          try {
+            liveSession.sendRealtimeInput({
+              audio: { data: msg.data, mimeType: 'audio/pcm;rate=16000' },
+            });
+          } catch (err: unknown) {
+            console.error('[MYRA Live] Audio send error:', err);
+          }
           return;
         }
 
         if (msg.type === 'text' && typeof msg.text === 'string' && msg.text.trim()) {
           if (!liveSession) return;
-          liveSession.sendClientContent({
-            turns: [{ role: 'user', parts: [{ text: msg.text.trim() }] }],
-            turnComplete: true,
-          });
+          try {
+            liveSession.sendClientContent({
+              turns: [{ role: 'user', parts: [{ text: msg.text.trim() }] }],
+              turnComplete: true,
+            });
+          } catch (err: unknown) {
+            const errMsg = err instanceof Error ? err.message : 'Failed to send text';
+            console.error('[MYRA Live] Text send error:', errMsg);
+            sendJson({ type: 'error', message: errMsg });
+          }
           return;
         }
 
         if (msg.type === 'interrupt') {
           isSpeaking = false;
           if (liveSession) {
-            liveSession.sendClientContent({
-              turns: [],
-              turnComplete: true,
-            });
+            try {
+              liveSession.sendClientContent({
+                turnComplete: true,
+              });
+            } catch (err: unknown) {
+              console.error('[MYRA Live] Interrupt error:', err);
+            }
           }
           sendJson({ type: 'interrupted' });
           return;

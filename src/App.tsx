@@ -1,24 +1,33 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Send, Settings, Square } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { WebAudioEngine } from './ai/audioEngine';
 import { executeAppCommand } from './ai/commandExecutor';
 import { parseCommand } from './ai/commandParser';
 import { GeminiLiveBridgeClient } from './ai/geminiLiveClient';
-import { ChatFeed } from './components/ChatFeed';
+import { AutomationView } from './components/AutomationView';
 import { FloatingOrbOverlay } from './components/FloatingOrbOverlay';
 import { IncomingCallBanner } from './components/IncomingCallBanner';
-import { OrbCanvas } from './components/OrbCanvas';
+import { MemoryView } from './components/MemoryView';
+import { MoshiChat } from './components/MoshiChat';
+import { MoshiHome } from './components/MoshiHome';
+import { MoshiNavigation } from './components/MoshiNavigation';
 import { SettingsModal } from './components/SettingsModal';
-import { WaveformCanvas } from './components/WaveformCanvas';
-import type { ChatMessage, DeviceState, MyraSettings, OrbState } from './types/myra';
-import { loadSettings, saveSettings } from './utils/storage';
+import type {
+  CharacterState,
+  CharacterViewMode,
+  ChatMessage,
+  DeviceState,
+  MoshiSettings,
+  NavSection,
+  OutfitId,
+} from './types/moshi';
+import { loadSettingsWithMeta, saveSettings } from './utils/storage';
 
 interface SpeechRecognitionInstance {
   continuous: boolean;
   interimResults: boolean;
   lang: string;
   onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-  onerror: (() => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
   onend: (() => void) | null;
   start: () => void;
   stop: () => void;
@@ -34,15 +43,32 @@ function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
 }
 
-const WAKE_PHRASES = ['hey myra', 'hey mira', 'hi myra', 'hello myra', 'hey maira'];
+const WAKE_PHRASES = [
+  'hey myra',
+  'hey mira',
+  'hi myra',
+  'hello myra',
+  'hey moshi',
+  'hi moshi',
+  'hello moshi',
+];
+
+type ActivityState = 'IDLE' | 'LISTENING' | 'THINKING' | 'SPEAKING';
 
 export function App() {
-  const [settings, setSettings] = useState<MyraSettings>(() => loadSettings());
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const initialStorage = useMemo(() => loadSettingsWithMeta(), []);
+  const [settings, setSettings] = useState<MoshiSettings>(initialStorage.settings);
+  const [migratedFromLegacy] = useState<boolean>(initialStorage.migratedFromLegacy);
 
-  const [orbState, setOrbState] = useState<OrbState>('IDLE');
+  const [activeSection, setActiveSection] = useState<NavSection>('HOME');
+  const [activityState, setActivityState] = useState<ActivityState>('IDLE');
+  const [isSleeping, setIsSleeping] = useState(false);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+
   const [amplitude, setAmplitude] = useState(0);
-  const [statusText, setStatusText] = useState('Tap karke bolo');
+  const [statusText, setStatusText] = useState('Tap to talk with MOSHI');
   const [isActive, setIsActive] = useState(false);
   const [isMuted, setIsMuted] = useState(false);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
@@ -50,10 +76,6 @@ export function App() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [textInput, setTextInput] = useState('');
   const [isSendingText, setIsSendingText] = useState(false);
-
-  const [batteryPct, setBatteryPct] = useState<string>('--%');
-  const [ramText, setRamText] = useState<string>('--');
-  const [clockText, setClockText] = useState<string>('--:--');
 
   const [micPermission, setMicPermission] = useState<
     'granted' | 'denied' | 'prompt' | 'unknown'
@@ -70,7 +92,7 @@ export function App() {
 
   const audioEngineRef = useRef<WebAudioEngine | null>(null);
   const liveClientRef = useRef<GeminiLiveBridgeClient | null>(null);
-  const settingsRef = useRef<MyraSettings>(settings);
+  const settingsRef = useRef<MoshiSettings>(settings);
   const deviceStateRef = useRef<DeviceState>(deviceState);
   const isActiveRef = useRef<boolean>(isActive);
   const inputBufferRef = useRef<string>('');
@@ -78,6 +100,17 @@ export function App() {
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef<boolean>(false);
   const lastWakeTriggerRef = useRef<number>(0);
+  const callSpeechRecRef = useRef<SpeechRecognitionInstance | null>(null);
+
+  // Centralized Character State derived from connectivity, sleep, and live voice/AI state
+  const characterState: CharacterState = useMemo(() => {
+    if (!isOnline) return 'OFFLINE';
+    if (activityState === 'SPEAKING') return 'SPEAKING';
+    if (activityState === 'THINKING') return 'THINKING';
+    if (activityState === 'LISTENING' || (isActive && !isMuted)) return 'LISTENING';
+    if (isSleeping) return 'SLEEPING';
+    return 'IDLE';
+  }, [isOnline, activityState, isActive, isMuted, isSleeping]);
 
   useEffect(() => {
     settingsRef.current = settings;
@@ -92,12 +125,27 @@ export function App() {
     isActiveRef.current = isActive;
   }, [isActive]);
 
+  // Monitor browser online/offline transitions
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => {
+      setIsOnline(false);
+      setStatusText('Offline — network unavailable');
+    };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
   const appendMessage = useCallback(
     (msg: Omit<ChatMessage, 'id' | 'timestamp'>) => {
       setMessages((prev) => {
         if (!msg.isUser) {
-          const lastMyra = [...prev].reverse().find((m) => !m.isUser);
-          if (lastMyra && lastMyra.text === msg.text && !msg.actionUrl) {
+          const lastBot = [...prev].reverse().find((m) => !m.isUser);
+          if (lastBot && lastBot.text === msg.text && !msg.actionUrl) {
             return prev;
           }
         }
@@ -129,7 +177,7 @@ export function App() {
         setDeviceState((prev) => ({ ...prev, ...result.deviceStatePatch }));
       }
       if (result.openSettings) {
-        setSettingsOpen(true);
+        setActiveSection('SETTINGS');
       }
 
       appendMessage({
@@ -162,7 +210,7 @@ export function App() {
     }
   }, [appendMessage, runLocalCommand]);
 
-  // Check API health & system info (Battery, RAM, Clock)
+  // Check API health and mic permission on mount
   useEffect(() => {
     fetch('/api/health')
       .then((r) => r.json())
@@ -175,41 +223,6 @@ export function App() {
       })
       .catch(() => setHasApiKey(false));
 
-    const updateTimeAndMem = () => {
-      const now = new Date();
-      const hh = String(now.getHours()).padStart(2, '0');
-      const mm = String(now.getMinutes()).padStart(2, '0');
-      setClockText(`${hh}:${mm}`);
-
-      const nav = navigator as unknown as { deviceMemory?: number };
-      if (typeof nav.deviceMemory === 'number') {
-        setRamText(`${nav.deviceMemory}GB`);
-      } else {
-        setRamText('WEB');
-      }
-    };
-
-    updateTimeAndMem();
-    const timer = window.setInterval(updateTimeAndMem, 15000);
-
-    const navBat = navigator as unknown as {
-      getBattery?: () => Promise<{
-        level: number;
-        addEventListener: (ev: string, fn: () => void) => void;
-      }>;
-    };
-    if (navBat.getBattery) {
-      navBat
-        .getBattery()
-        .then((battery) => {
-          const updateBat = () =>
-            setBatteryPct(`${Math.round(battery.level * 100)}%`);
-          updateBat();
-          battery.addEventListener('levelchange', updateBat);
-        })
-        .catch(() => setBatteryPct('--%'));
-    }
-
     if (navigator.permissions?.query) {
       navigator.permissions
         .query({ name: 'microphone' as PermissionName })
@@ -219,8 +232,6 @@ export function App() {
         })
         .catch(() => setMicPermission('unknown'));
     }
-
-    return () => window.clearInterval(timer);
   }, []);
 
   // Initialize AudioEngine & GeminiLiveBridgeClient
@@ -237,13 +248,13 @@ export function App() {
     audioEngine.onAmplitudeChanged = (rms) => {
       setAmplitude(rms);
       if (rms > 0.1 && isActiveRef.current) {
-        setOrbState((prev) => (prev === 'SPEAKING' ? prev : 'LISTENING'));
+        setActivityState((prev) => (prev === 'SPEAKING' ? prev : 'LISTENING'));
       }
     };
 
     audioEngine.onPlaybackEnded = () => {
       audioEngine.setSuppressed(false);
-      setOrbState(isActiveRef.current ? 'ACTIVE' : 'IDLE');
+      setActivityState(isActiveRef.current ? 'LISTENING' : 'IDLE');
     };
 
     liveClient.setCallbacks({
@@ -251,46 +262,44 @@ export function App() {
         setStatusText(
           isActiveRef.current ? 'Listening...' : 'Connected — Tap to speak'
         );
-        setOrbState(isActiveRef.current ? 'ACTIVE' : 'IDLE');
+        setActivityState(isActiveRef.current ? 'LISTENING' : 'IDLE');
       },
       onInputTranscript: (text) => {
         inputBufferRef.current += text;
       },
       onOutputTranscript: (text) => {
         outputBufferRef.current += text;
-        setOrbState('SPEAKING');
+        setActivityState('SPEAKING');
       },
       onAudioData: (base64Pcm24k) => {
         audioEngine.setSuppressed(true);
         audioEngine.queueBase64Pcm24k(base64Pcm24k);
-        setOrbState('SPEAKING');
+        setActivityState('SPEAKING');
       },
       onTurnComplete: () => {
         audioEngine.setSuppressed(false);
         flushTranscripts();
-        if (!isActiveRef.current) {
-          setOrbState('IDLE');
-        }
+        setActivityState(isActiveRef.current ? 'LISTENING' : 'IDLE');
       },
       onInterrupted: () => {
         audioEngine.clearPlaybackQueue();
         audioEngine.setSuppressed(false);
-        setOrbState(isActiveRef.current ? 'ACTIVE' : 'IDLE');
+        setActivityState(isActiveRef.current ? 'LISTENING' : 'IDLE');
       },
       onError: (errMsg) => {
         setStatusText(`Error: ${errMsg}`);
         setIsActive(false);
-        setOrbState('IDLE');
+        setActivityState('IDLE');
         audioEngine.stopCapture();
       },
       onDisconnected: () => {
         if (isActiveRef.current) {
           setStatusText('Disconnected — Tap to reconnect');
           setIsActive(false);
-          setOrbState('IDLE');
+          setActivityState('IDLE');
           audioEngine.stopCapture();
         } else {
-          setStatusText('Tap karke bolo');
+          setStatusText('Tap to talk with MOSHI');
         }
       },
     });
@@ -319,10 +328,19 @@ export function App() {
   }, []);
 
   const toggleMicSession = useCallback(async () => {
+    if (!isOnline) {
+      setStatusText('Offline — voice requires a network connection');
+      return;
+    }
+
+    if (isSleeping) {
+      setIsSleeping(false);
+    }
+
     if (isMuted) {
       setIsMuted(false);
       audioEngineRef.current?.setMuted(false);
-      setStatusText(isActive ? 'Listening...' : 'Tap karke bolo');
+      setStatusText(isActive ? 'Listening...' : 'Tap to talk with MOSHI');
       return;
     }
 
@@ -330,15 +348,23 @@ export function App() {
     setIsActive(nextActive);
 
     if (nextActive) {
-      setOrbState('ACTIVE');
-      setStatusText('Connecting to MYRA...');
+      setActivityState('LISTENING');
+      setStatusText('Connecting to MOSHI...');
 
       const started = await audioEngineRef.current?.startCapture();
       if (!started) {
-        setMicPermission('denied');
-        setStatusText('Microphone permission denied — use text input below');
+        const errCode = audioEngineRef.current?.lastErrorCode;
+        if (errCode === 'unavailable') {
+          setMicPermission('unknown');
+          setStatusText('No microphone detected — use text chat');
+        } else if (errCode === 'busy') {
+          setStatusText('Microphone busy in another app — try again or use chat');
+        } else {
+          setMicPermission('denied');
+          setStatusText('Microphone permission denied — allow mic or use text chat');
+        }
         setIsActive(false);
-        setOrbState('IDLE');
+        setActivityState('IDLE');
         return;
       }
       setMicPermission('granted');
@@ -346,7 +372,7 @@ export function App() {
       if (hasApiKey === false) {
         setStatusText('Gemini API key missing — check environment secrets');
         setIsActive(false);
-        setOrbState('IDLE');
+        setActivityState('IDLE');
         audioEngineRef.current?.stopCapture();
         return;
       }
@@ -357,32 +383,44 @@ export function App() {
       }
     } else {
       audioEngineRef.current?.stopCapture();
-      setOrbState('IDLE');
+      setActivityState('IDLE');
       setAmplitude(0);
       setStatusText(
         liveClientRef.current?.isSetupComplete
           ? 'Connected — Tap to speak'
-          : 'Tap karke bolo'
+          : 'Tap to talk with MOSHI'
       );
     }
-  }, [connectLiveIfNeeded, hasApiKey, isActive, isMuted]);
+  }, [connectLiveIfNeeded, hasApiKey, isActive, isMuted, isOnline, isSleeping]);
 
   const handleInterrupt = useCallback(() => {
     audioEngineRef.current?.clearPlaybackQueue();
     audioEngineRef.current?.setSuppressed(false);
     liveClientRef.current?.interrupt();
-    setOrbState(isActiveRef.current ? 'ACTIVE' : 'IDLE');
+    setActivityState(isActiveRef.current ? 'LISTENING' : 'IDLE');
     setStatusText('Interrupted');
   }, []);
 
-  // Wake word listener (WakeWordService.kt port via Web Speech API)
+  // Wake word listener (pauses when mic session is active and stops on fatal errors)
   useEffect(() => {
-    if (!settings.wakeWordEnabled) return;
+    if (!settings.wakeWordEnabled || isActive || !isOnline) return;
     const SpeechRec = getSpeechRecognitionCtor();
     if (!SpeechRec) return;
 
     let cancelled = false;
     let recognition: SpeechRecognitionInstance | null = null;
+    let retryTimer: number | null = null;
+
+    const scheduleRestart = (delayMs: number) => {
+      if (cancelled || isActiveRef.current) return;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+      retryTimer = window.setTimeout(() => {
+        retryTimer = null;
+        startWakeLoop();
+      }, delayMs);
+    };
 
     const startWakeLoop = () => {
       if (cancelled || isActiveRef.current) return;
@@ -395,7 +433,8 @@ export function App() {
           const now = Date.now();
           if (now - lastWakeTriggerRef.current < 60_000) return;
           for (let i = 0; i < event.results.length; i++) {
-            const transcript = event.results[i][0]?.transcript?.toLowerCase().trim() ?? '';
+            const transcript =
+              event.results[i][0]?.transcript?.toLowerCase().trim() ?? '';
             const matched = WAKE_PHRASES.some(
               (phrase) =>
                 transcript === phrase ||
@@ -404,20 +443,29 @@ export function App() {
             );
             if (matched) {
               lastWakeTriggerRef.current = now;
+              setIsSleeping(false);
               connectLiveIfNeeded();
-              setStatusText('Hey! MYRA is ready — Tap mic to speak');
+              setStatusText('MOSHI is ready — Tap mic to speak');
               break;
             }
           }
         };
-        recognition.onerror = () => {
-          if (!cancelled) {
-            window.setTimeout(startWakeLoop, 2500);
+        let hadFatalError = false;
+        recognition.onerror = (ev) => {
+          const code = ev?.error ?? '';
+          if (
+            code === 'not-allowed' ||
+            code === 'service-not-allowed' ||
+            code === 'audio-capture'
+          ) {
+            hadFatalError = true;
+            return;
           }
+          scheduleRestart(5000);
         };
         recognition.onend = () => {
-          if (!cancelled) {
-            window.setTimeout(startWakeLoop, 2000);
+          if (!hadFatalError) {
+            scheduleRestart(3000);
           }
         };
         recognition.start();
@@ -429,17 +477,34 @@ export function App() {
     startWakeLoop();
     return () => {
       cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+        retryTimer = null;
+      }
       try {
         recognition?.stop();
       } catch {
         // ignore
       }
     };
-  }, [settings.wakeWordEnabled, connectLiveIfNeeded]);
+  }, [settings.wakeWordEnabled, isActive, isOnline, connectLiveIfNeeded]);
 
-  // Incoming Call announcement (MainActivity.announceCall)
+  const stopCallSpeechRec = useCallback(() => {
+    try {
+      callSpeechRecRef.current?.stop();
+    } catch {
+      // ignore
+    }
+    callSpeechRecRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    return () => stopCallSpeechRec();
+  }, [stopCallSpeechRec]);
+
   const handleSimulateIncomingCall = useCallback(
     (callerName: string) => {
+      stopCallSpeechRec();
       setIncomingCaller(callerName);
       const prompt = `Sir, ${callerName} ka call aa raha hai. Uthau ya reject karu?`;
       appendMessage({ text: prompt, isUser: false });
@@ -448,7 +513,6 @@ export function App() {
         liveClientRef.current.sendText(prompt);
       }
 
-      // Optional voice accept/reject via Web Speech API
       const SpeechRec = getSpeechRecognitionCtor();
       if (SpeechRec) {
         try {
@@ -456,14 +520,14 @@ export function App() {
           rec.lang = 'hi-IN';
           rec.interimResults = false;
           rec.onresult = (ev) => {
-            const spoken =
-              ev.results[0]?.[0]?.transcript?.toLowerCase() ?? '';
+            const spoken = ev.results[0]?.[0]?.transcript?.toLowerCase() ?? '';
             if (
               spoken.includes('uthao') ||
               spoken.includes('haan') ||
               spoken.includes('accept')
             ) {
               setIncomingCaller(null);
+              stopCallSpeechRec();
               appendMessage({ text: 'Call accepted', isUser: false });
               if (liveClientRef.current?.isSetupComplete) {
                 liveClientRef.current.sendText('Call utha liya hai Sir.');
@@ -474,83 +538,104 @@ export function App() {
               spoken.includes('mat')
             ) {
               setIncomingCaller(null);
+              stopCallSpeechRec();
               appendMessage({ text: 'Call rejected', isUser: false });
               if (liveClientRef.current?.isSetupComplete) {
                 liveClientRef.current.sendText('Call reject kar diya Sir.');
               }
             }
           };
+          callSpeechRecRef.current = rec;
           rec.start();
         } catch {
           // ignore if unavailable
         }
       }
     },
-    [appendMessage]
+    [appendMessage, stopCallSpeechRec]
   );
 
-  // Text command / chat submission (also handles Live text or /api/chat fallback)
+  const sendMessageOrCommand = useCallback(
+    async (rawText: string) => {
+      const trimmed = rawText.trim();
+      if (!trimmed || isSendingText) return;
+
+      setIsSleeping(false);
+      appendMessage({ text: trimmed, isUser: true });
+
+      const handledLocally = runLocalCommand(trimmed, false);
+      if (handledLocally) {
+        if (liveClientRef.current?.isSetupComplete) {
+          liveClientRef.current.sendText(trimmed);
+        }
+        return;
+      }
+
+      if (!isOnline) {
+        appendMessage({
+          text: 'Offline — only local quick commands are available right now.',
+          isUser: false,
+        });
+        return;
+      }
+
+      if (liveClientRef.current?.isSetupComplete) {
+        setActivityState('THINKING');
+        liveClientRef.current.sendText(trimmed);
+        return;
+      }
+
+      setIsSendingText(true);
+      setActivityState('THINKING');
+      setStatusText('MOSHI is thinking...');
+
+      try {
+        const resp = await fetch('/api/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message: trimmed,
+            userName: settingsRef.current.userName,
+            personality: settingsRef.current.personality,
+            history: messages.slice(-6),
+          }),
+        });
+        const data = (await resp.json()) as { text?: string; error?: string };
+        if (!resp.ok) {
+          throw new Error(data.error || 'Request failed');
+        }
+        if (data.text) {
+          appendMessage({ text: data.text, isUser: false });
+        }
+        setStatusText('Tap to talk with MOSHI');
+      } catch (err: unknown) {
+        const errMsg = err instanceof Error ? err.message : 'Unable to reach MOSHI';
+        setStatusText(`Error: ${errMsg}`);
+        appendMessage({ text: `Error: ${errMsg}`, isUser: false });
+      } finally {
+        setIsSendingText(false);
+        setActivityState(isActiveRef.current ? 'LISTENING' : 'IDLE');
+      }
+    },
+    [appendMessage, isOnline, isSendingText, messages, runLocalCommand]
+  );
+
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = textInput.trim();
     if (!trimmed || isSendingText) return;
-
     setTextInput('');
-    appendMessage({ text: trimmed, isUser: true });
-
-    const handledLocally = runLocalCommand(trimmed, false);
-    if (handledLocally) {
-      if (liveClientRef.current?.isSetupComplete) {
-        liveClientRef.current.sendText(trimmed);
-      }
-      return;
-    }
-
-    if (liveClientRef.current?.isSetupComplete) {
-      setOrbState('THINKING');
-      liveClientRef.current.sendText(trimmed);
-      return;
-    }
-
-    // Fallback to server-side Gemini text endpoint (gemini-4-hydrogen)
-    setIsSendingText(true);
-    setOrbState('THINKING');
-    setStatusText('MYRA is thinking...');
-
-    try {
-      const resp = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          message: trimmed,
-          userName: settings.userName,
-          personality: settings.personality,
-          history: messages.slice(-6),
-        }),
-      });
-      const data = (await resp.json()) as { text?: string; error?: string };
-      if (!resp.ok) {
-        throw new Error(data.error || 'Request failed');
-      }
-      if (data.text) {
-        appendMessage({ text: data.text, isUser: false });
-      }
-      setStatusText('Tap karke bolo');
-    } catch (err: unknown) {
-      const errMsg = err instanceof Error ? err.message : 'Unable to reach MYRA';
-      setStatusText(`Error: ${errMsg}`);
-      appendMessage({ text: `Error: ${errMsg}`, isUser: false });
-    } finally {
-      setIsSendingText(false);
-      setOrbState(isActive ? 'ACTIVE' : 'IDLE');
-    }
+    await sendMessageOrCommand(trimmed);
   };
 
-  const handleSaveSettings = (next: MyraSettings) => {
+  const handleRunAutomationCommand = (commandText: string) => {
+    setActiveSection('CHAT');
+    void sendMessageOrCommand(commandText);
+  };
+
+  const handleSaveSettings = (next: MoshiSettings) => {
     setSettings(next);
     saveSettings(next);
-    setSettingsOpen(false);
-    // Reconnect Live session if currently connected so new voice/personality applies immediately
     if (liveClientRef.current?.isConnected) {
       liveClientRef.current.disconnect();
       window.setTimeout(() => {
@@ -564,7 +649,31 @@ export function App() {
     }
   };
 
+  const handleSelectOutfit = useCallback((outfit: OutfitId) => {
+    setSettings((prev) => {
+      const next = { ...prev, outfit };
+      saveSettings(next);
+      return next;
+    });
+  }, []);
+
+  const handleSwitchCharacterView = useCallback((characterView: CharacterViewMode) => {
+    setSettings((prev) => {
+      const next = { ...prev, characterView };
+      saveSettings(next);
+      return next;
+    });
+  }, []);
+
   const handleRequestMic = async () => {
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      setMicPermission('unknown');
+      return;
+    }
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((t) => t.stop());
@@ -599,183 +708,129 @@ export function App() {
     }
   };
 
+  const handleToggleMute = () => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    audioEngineRef.current?.setMuted(nextMuted);
+    setStatusText(nextMuted ? 'Muted' : 'Listening...');
+  };
+
   const speechSupported = Boolean(getSpeechRecognitionCtor());
+  const lastMessage = messages.length > 0 ? messages[messages.length - 1] : undefined;
 
   return (
-    <div className="relative min-h-screen w-full bg-[#050505] text-[#EEEEEE] flex flex-col justify-between overflow-hidden">
-      {/* Ambient red overlay when active (activity_main.xml redOverlay) */}
+    <div className="relative min-h-screen w-full bg-[#060A0F] text-[#E6F4F5] flex flex-col md:flex-row overflow-x-hidden">
+      {/* Subtle ambient teal/cyan radial lighting */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none fixed inset-0 bg-[#FF1744] transition-opacity ${
-          isActive ? 'opacity-[0.08] duration-300' : 'opacity-0 duration-500'
-        }`}
+        className="pointer-events-none fixed inset-0 overflow-hidden"
+      >
+        <div
+          className={`absolute -top-32 left-1/2 -translate-x-1/2 w-[520px] h-[520px] rounded-full blur-3xl transition-opacity duration-500 ${
+            settings.accentTone === 'cyan'
+              ? 'bg-cyan-500/10'
+              : settings.accentTone === 'ice'
+                ? 'bg-sky-500/10'
+                : 'bg-teal-500/10'
+          } ${isActive ? 'opacity-100' : 'opacity-60'}`}
+        />
+      </div>
+
+      {/* Navigation (Desktop Rail + Mobile Bottom Bar) */}
+      <MoshiNavigation
+        activeSection={activeSection}
+        onSelect={(section) => setActiveSection(section)}
+        unreadCount={messages.length}
       />
 
-      {/* Top Bar */}
-      <header className="relative z-10 w-full max-w-4xl mx-auto px-4 sm:px-6 pt-5 pb-2 flex items-center justify-between gap-4">
-        {/* Left: Battery & RAM */}
-        <div className="flex-1 min-w-0 font-mono text-[11px] leading-snug tabular-nums">
-          <div className="text-[#FF1744]">BATT: {batteryPct}</div>
-          <div className="text-[#555555]">RAM: {ramText}</div>
-        </div>
-
-        {/* Center: MYRA Wordmark */}
-        <div className="flex flex-col items-center shrink-0">
-          <span className="text-[22px] font-extrabold tracking-[0.3em] text-[#FF1744] leading-tight">
-            MYRA
-          </span>
-          <span className="text-[10px] font-mono tracking-[0.2em] text-[#555555]">
-            AI COMPANION
-          </span>
-        </div>
-
-        {/* Right: Clock & Settings */}
-        <div className="flex-1 min-w-0 flex items-center justify-end gap-2 sm:gap-3">
-          <span className="text-[11px] font-mono text-[#FF1744] tabular-nums">
-            {clockText}
-          </span>
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            aria-label="Settings"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-[#FF1744] hover:bg-[#111111] transition-colors cursor-pointer shrink-0"
-          >
-            <Settings className="w-5 h-5" />
-          </button>
-        </div>
-      </header>
-
-      {/* Center Orb & Waveform */}
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 py-2">
-        <OrbCanvas
-          state={orbState}
-          size={240}
-          amplitude={amplitude}
-          onClick={() => void toggleMicSession()}
-          className="mb-3"
-        />
-
-        <div className="mb-2">
-          <WaveformCanvas
+      {/* Main Content Area */}
+      <main className="relative z-10 flex-1 min-w-0">
+        {activeSection === 'HOME' && (
+          <MoshiHome
+            characterState={characterState}
             amplitude={amplitude}
-            active={isActive || orbState === 'SPEAKING'}
-            width={200}
-            height={40}
+            statusText={statusText}
+            isActive={isActive}
+            isMuted={isMuted}
+            isOnline={isOnline}
+            hasApiKey={hasApiKey}
+            micPermission={micPermission}
+            isSleeping={isSleeping}
+            reducedMotion={settings.reducedMotion}
+            outfit={settings.outfit}
+            characterView={settings.characterView}
+            accentTone={settings.accentTone}
+            lastMessage={lastMessage}
+            onSelectOutfit={handleSelectOutfit}
+            onSwitchCharacterView={handleSwitchCharacterView}
+            onToggleMic={() => void toggleMicSession()}
+            onToggleMute={handleToggleMute}
+            onInterrupt={handleInterrupt}
+            onToggleSleep={() => setIsSleeping((s) => !s)}
+            onOpenChat={() => setActiveSection('CHAT')}
+            onMicPointerDown={handleMicPointerDown}
+            onMicPointerUp={handleMicPointerUp}
+            onMicPointerCancel={handleMicPointerCancel}
           />
-        </div>
+        )}
 
-        <p className="text-sm text-[#777777] text-center max-w-md px-4">
-          {statusText}
-        </p>
+        {activeSection === 'CHAT' && (
+          <MoshiChat
+            characterState={characterState}
+            amplitude={amplitude}
+            statusText={statusText}
+            isActive={isActive}
+            isMuted={isMuted}
+            isOnline={isOnline}
+            messages={messages}
+            textInput={textInput}
+            isSendingText={isSendingText}
+            deviceState={deviceState}
+            onTextChange={setTextInput}
+            onSendText={handleSendText}
+            onToggleMute={handleToggleMute}
+            onInterrupt={handleInterrupt}
+            onMicPointerDown={handleMicPointerDown}
+            onMicPointerUp={handleMicPointerUp}
+            onMicPointerCancel={handleMicPointerCancel}
+          />
+        )}
 
-        {/* Subtle device state readout only when non-default command toggled */}
-        {(deviceState.flashlightOn ||
-          !deviceState.wifiOn ||
-          deviceState.bluetoothOn ||
-          deviceState.activeApp) && (
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-3 text-[11px] font-mono text-[#666666]">
-            {deviceState.activeApp && <span>App: {deviceState.activeApp}</span>}
-            {deviceState.flashlightOn && <span>Torch: ON</span>}
-            {!deviceState.wifiOn && <span>WiFi: OFF</span>}
-            {deviceState.bluetoothOn && <span>Bluetooth: ON</span>}
-          </div>
+        {activeSection === 'MEMORY' && (
+          <MemoryView
+            messages={messages}
+            settings={settings}
+            migratedFromLegacy={migratedFromLegacy}
+            onClearSession={() => setMessages([])}
+            onOpenSettings={() => setActiveSection('SETTINGS')}
+          />
+        )}
+
+        {activeSection === 'AUTOMATION' && (
+          <AutomationView onRunCommand={handleRunAutomationCommand} />
+        )}
+
+        {activeSection === 'SETTINGS' && (
+          <SettingsModal
+            settings={settings}
+            micPermission={micPermission}
+            speechSupported={speechSupported}
+            isOnline={isOnline}
+            hasApiKey={hasApiKey}
+            onRequestMic={() => void handleRequestMic()}
+            onSimulateIncomingCall={handleSimulateIncomingCall}
+            onSave={handleSaveSettings}
+          />
         )}
       </main>
 
-      {/* Bottom Chat & Mic Controls */}
-      <section className="relative z-10 w-full max-w-2xl mx-auto px-4 pb-5 pt-1 flex flex-col items-center">
-        <ChatFeed messages={messages} />
-
-        {/* Command / Chat input bar */}
-        <form
-          onSubmit={handleSendText}
-          className="w-full flex items-center gap-2 mt-2 mb-4"
-        >
-          <input
-            type="text"
-            value={textInput}
-            onChange={(e) => setTextInput(e.target.value)}
-            placeholder="Type a message or command (e.g. open YouTube, call close friend)..."
-            className="flex-1 h-11 px-4 rounded-xl bg-[#111111] border border-[#333333] text-[13px] text-[#EEEEEE] placeholder:text-[#555555] focus:outline-none focus:border-[#FF1744]"
-          />
-          <button
-            type="submit"
-            disabled={!textInput.trim() || isSendingText}
-            aria-label="Send message"
-            className="w-11 h-11 rounded-xl bg-[#111111] border border-[#333333] text-[#FF1744] hover:border-[#FF1744] disabled:opacity-40 flex items-center justify-center transition-colors cursor-pointer shrink-0"
-          >
-            <Send className="w-4 h-4" />
-          </button>
-        </form>
-
-        {/* Mic + Mute / Stop buttons */}
-        <div className="flex items-center justify-center gap-5">
-          {isActive && (
-            <button
-              type="button"
-              onClick={() => {
-                const nextMuted = !isMuted;
-                setIsMuted(nextMuted);
-                audioEngineRef.current?.setMuted(nextMuted);
-                setStatusText(nextMuted ? 'Muted' : 'Listening...');
-              }}
-              aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
-              className={`w-11 h-11 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
-                isMuted
-                  ? 'bg-[#330000] border-[#FF1744] text-[#FF1744]'
-                  : 'bg-[#111111] border-[#333333] text-[#AAAAAA] hover:text-[#EEEEEE]'
-              }`}
-            >
-              {isMuted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-            </button>
-          )}
-
-          <button
-            type="button"
-            onPointerDown={handleMicPointerDown}
-            onPointerUp={handleMicPointerUp}
-            onPointerCancel={handleMicPointerCancel}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              handleInterrupt();
-            }}
-            aria-label={isActive ? 'Stop listening' : 'Tap to speak'}
-            className={`w-[72px] h-[72px] rounded-full bg-[#111111] border-2 border-[#FF1744] flex items-center justify-center transition-transform active:scale-95 cursor-pointer ${
-              isActive
-                ? 'shadow-[0_0_24px_rgba(255,23,68,0.45)] text-[#FF1744]'
-                : 'text-[#FF1744] hover:shadow-[0_0_16px_rgba(255,23,68,0.28)]'
-            }`}
-          >
-            {isActive ? (
-              <Mic className="w-7 h-7" />
-            ) : (
-              <Mic className="w-7 h-7 opacity-90" />
-            )}
-          </button>
-
-          {isActive && (
-            <button
-              type="button"
-              onClick={handleInterrupt}
-              aria-label="Interrupt MYRA"
-              className="w-11 h-11 rounded-full bg-[#111111] border border-[#333333] text-[#AAAAAA] hover:text-[#FF1744] hover:border-[#FF1744] flex items-center justify-center transition-colors cursor-pointer"
-            >
-              <Square className="w-4 h-4 fill-current" />
-            </button>
-          )}
-        </div>
-
-        <p className="text-[11px] text-[#444444] mt-2">
-          Long press to stop
-        </p>
-      </section>
-
-      {/* Incoming Call Announcement Banner */}
+      {/* Incoming Call Banner */}
       {incomingCaller && (
         <IncomingCallBanner
           callerName={incomingCaller}
           onAccept={() => {
             setIncomingCaller(null);
+            stopCallSpeechRec();
             appendMessage({ text: 'Call accepted', isUser: false });
             if (liveClientRef.current?.isSetupComplete) {
               liveClientRef.current.sendText('Call utha liya hai Sir.');
@@ -783,6 +838,7 @@ export function App() {
           }}
           onReject={() => {
             setIncomingCaller(null);
+            stopCallSpeechRec();
             appendMessage({ text: 'Call rejected', isUser: false });
             if (liveClientRef.current?.isSetupComplete) {
               liveClientRef.current.sendText('Call reject kar diya Sir.');
@@ -791,30 +847,20 @@ export function App() {
         />
       )}
 
-      {/* Floating Draggable Orb Overlay (MyraOverlayService) */}
+      {/* In-App Floating Companion Preview */}
       {settings.overlayEnabled && (
         <FloatingOrbOverlay
-          orbState={orbState}
+          characterState={characterState}
           amplitude={amplitude}
+          outfit={settings.outfit}
+          characterView={settings.characterView}
+          reducedMotion={settings.reducedMotion}
           onActivate={() => void toggleMicSession()}
           onClose={() => {
             const next = { ...settings, overlayEnabled: false };
             setSettings(next);
             saveSettings(next);
           }}
-        />
-      )}
-
-      {/* Settings Screen (SettingsActivity) */}
-      {settingsOpen && (
-        <SettingsModal
-          settings={settings}
-          micPermission={micPermission}
-          speechSupported={speechSupported}
-          onRequestMic={() => void handleRequestMic()}
-          onSimulateIncomingCall={handleSimulateIncomingCall}
-          onSave={handleSaveSettings}
-          onClose={() => setSettingsOpen(false)}
         />
       )}
     </div>

@@ -18,8 +18,20 @@ export class WebAudioEngine {
   public onAmplitudeChanged?: (rms: number) => void;
   public onPlaybackEnded?: () => void;
 
+  public lastErrorCode: 'denied' | 'unavailable' | 'busy' | 'error' | null = null;
+
   public async startCapture(): Promise<boolean> {
     if (this.isRecording) return true;
+    this.lastErrorCode = null;
+
+    if (
+      typeof navigator === 'undefined' ||
+      !navigator.mediaDevices ||
+      typeof navigator.mediaDevices.getUserMedia !== 'function'
+    ) {
+      this.lastErrorCode = 'unavailable';
+      return false;
+    }
 
     try {
       this.mediaStream = await navigator.mediaDevices.getUserMedia({
@@ -32,8 +44,17 @@ export class WebAudioEngine {
         },
       });
 
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.inputCtx = new AudioCtx({ sampleRate: 16000 });
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+
+      try {
+        this.inputCtx = new AudioCtx({ sampleRate: 16000 });
+      } catch {
+        this.inputCtx = new AudioCtx();
+      }
+
       if (this.inputCtx.state === 'suspended') {
         await this.inputCtx.resume();
       }
@@ -65,8 +86,25 @@ export class WebAudioEngine {
 
       this.ensureOutputContext();
       return true;
-    } catch (err) {
-      console.error('[WebAudioEngine] startCapture failed:', err);
+    } catch (err: unknown) {
+      this.stopCapture();
+      const name = err instanceof Error ? err.name : '';
+      const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+      if (
+        name === 'NotAllowedError' ||
+        name === 'PermissionDeniedError' ||
+        name === 'SecurityError' ||
+        msg.includes('permission') ||
+        msg.includes('denied')
+      ) {
+        this.lastErrorCode = 'denied';
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        this.lastErrorCode = 'unavailable';
+      } else if (name === 'NotReadableError' || name === 'AbortError') {
+        this.lastErrorCode = 'busy';
+      } else {
+        this.lastErrorCode = 'error';
+      }
       return false;
     }
   }
@@ -96,8 +134,15 @@ export class WebAudioEngine {
 
   private ensureOutputContext(): AudioContext {
     if (!this.outputCtx || this.outputCtx.state === 'closed') {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.outputCtx = new AudioCtx({ sampleRate: 24000 });
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext })
+          .webkitAudioContext;
+      try {
+        this.outputCtx = new AudioCtx({ sampleRate: 24000 });
+      } catch {
+        this.outputCtx = new AudioCtx();
+      }
       this.gainNode = this.outputCtx.createGain();
       this.gainNode.gain.value = this.outputVolume;
       this.gainNode.connect(this.outputCtx.destination);

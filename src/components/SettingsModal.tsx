@@ -1,33 +1,41 @@
-import React, { useState } from 'react';
-import { ArrowLeft, PhoneIncoming, Plus, Trash2, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Check, PhoneIncoming, Plus, ShieldCheck, Trash2, X } from 'lucide-react';
+import { MOSHI_FULLBODY_OUTFITS } from '../assets/moshiCharacterAssets';
+import { ACCENT_TONE_STYLES, MOSHI_GLASS_PANEL } from '../theme/moshiTheme';
 import {
   MODEL_OPTIONS,
+  OUTFIT_OPTIONS,
   VOICE_OPTIONS,
+  type AccentTone,
+  type CharacterViewMode,
   type ModelOption,
-  type MyraSettings,
+  type MoshiSettings,
+  type OutfitId,
   type PersonalityMode,
   type PrimeContact,
   type VoiceName,
-} from '../types/myra';
+} from '../types/moshi';
 
 interface SettingsModalProps {
-  settings: MyraSettings;
+  settings: MoshiSettings;
   micPermission: 'granted' | 'denied' | 'prompt' | 'unknown';
   speechSupported: boolean;
+  isOnline: boolean;
+  hasApiKey: boolean | null;
   onRequestMic: () => void;
   onSimulateIncomingCall: (callerName: string) => void;
-  onSave: (next: MyraSettings) => void;
-  onClose: () => void;
+  onSave: (next: MoshiSettings) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   settings,
   micPermission,
   speechSupported,
+  isOnline,
+  hasApiKey,
   onRequestMic,
   onSimulateIncomingCall,
   onSave,
-  onClose,
 }) => {
   const [userName, setUserName] = useState(settings.userName);
   const [modelOption, setModelOption] = useState<ModelOption>(settings.modelOption);
@@ -36,11 +44,31 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [primeContacts, setPrimeContacts] = useState<PrimeContact[]>(settings.primeContacts);
   const [wakeWordEnabled, setWakeWordEnabled] = useState(settings.wakeWordEnabled);
   const [overlayEnabled, setOverlayEnabled] = useState(settings.overlayEnabled);
+  const [accentTone, setAccentTone] = useState<AccentTone>(settings.accentTone);
+  const [reducedMotion, setReducedMotion] = useState(settings.reducedMotion);
+  const [outfit, setOutfit] = useState<OutfitId>(settings.outfit);
+  const [characterView, setCharacterView] = useState<CharacterViewMode>(
+    settings.characterView
+  );
+  const [savedNotice, setSavedNotice] = useState(false);
 
-  // Add Prime Contact sub-dialog (dialog_add_prime_contact.xml)
   const [showAddDialog, setShowAddDialog] = useState(false);
   const [newName, setNewName] = useState('');
   const [newNumber, setNewNumber] = useState('');
+
+  useEffect(() => {
+    setUserName(settings.userName);
+    setModelOption(settings.modelOption);
+    setVoice(settings.voice);
+    setPersonality(settings.personality);
+    setPrimeContacts(settings.primeContacts);
+    setWakeWordEnabled(settings.wakeWordEnabled);
+    setOverlayEnabled(settings.overlayEnabled);
+    setAccentTone(settings.accentTone);
+    setReducedMotion(settings.reducedMotion);
+    setOutfit(settings.outfit);
+    setCharacterView(settings.characterView);
+  }, [settings]);
 
   const handleAddContact = (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,292 +102,441 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       primeContacts,
       wakeWordEnabled,
       overlayEnabled,
+      accentTone,
+      reducedMotion,
+      outfit,
+      characterView,
     });
+    setSavedNotice(true);
+    window.setTimeout(() => setSavedNotice(false), 2500);
   };
 
   return (
-    <div
-      className="fixed inset-0 z-40 bg-[#050505] overflow-y-auto"
-      role="dialog"
-      aria-modal="true"
-      aria-label="MYRA Settings"
-    >
-      <div className="max-w-xl mx-auto px-5 py-6 pb-12">
-        {/* Header */}
-        <div className="flex items-center justify-between mb-6">
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Back"
-            className="w-11 h-11 rounded-full flex items-center justify-center text-[#FF1744] hover:bg-[#111111] transition-colors cursor-pointer"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
-          <h1 className="text-[20px] font-extrabold tracking-[0.3em] text-[#FF1744]">
-            SETTINGS
-          </h1>
-          <div className="w-11 h-11" aria-hidden="true" />
+    <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 pt-4 pb-24 md:py-8">
+      <header className="mb-6 flex items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold text-slate-100">Settings</h1>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Voice, personality, appearance, connection, microphone, and privacy
+          </p>
         </div>
+        {savedNotice && (
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-teal-300">
+            <Check className="w-4 h-4" />
+            <span>Saved</span>
+          </span>
+        )}
+      </header>
 
-        <form onSubmit={handleSave} className="space-y-5">
-          {/* Your Name */}
-          <div>
-            <label
-              htmlFor="myra-user-name"
-              className="block text-[13px] text-[#EEEEEE] mb-1.5"
-            >
-              Your Name
-            </label>
-            <input
-              id="myra-user-name"
-              type="text"
-              value={userName}
-              onChange={(e) => setUserName(e.target.value)}
-              placeholder="How MYRA addresses you"
-              className="w-full h-12 px-3.5 rounded-xl bg-[#111111] border border-[#333333] text-[13px] text-[#EEEEEE] placeholder:text-[#555555] focus:outline-none focus:border-[#FF1744]"
-            />
-          </div>
+      <form onSubmit={handleSave} className="space-y-6">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Column 1: Identity, Voice, Personality & Appearance */}
+          <div className={`${MOSHI_GLASS_PANEL} rounded-3xl p-5 space-y-5`}>
+            <h2 className="text-sm font-semibold text-slate-100">
+              Companion &amp; Voice
+            </h2>
 
-          {/* AI Model */}
-          <div>
-            <label
-              htmlFor="myra-model"
-              className="block text-[13px] text-[#EEEEEE] mb-1.5"
-            >
-              AI Model
-            </label>
-            <select
-              id="myra-model"
-              value={modelOption}
-              onChange={(e) => setModelOption(e.target.value as ModelOption)}
-              className="w-full h-12 px-3.5 rounded-xl bg-[#111111] border border-[#333333] text-[13px] text-[#EEEEEE] focus:outline-none focus:border-[#FF1744]"
-            >
-              {MODEL_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value} className="bg-[#111111]">
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+            <div>
+              <label
+                htmlFor="moshi-user-name"
+                className="block text-xs text-slate-300 mb-1.5"
+              >
+                Your Name
+              </label>
+              <input
+                id="moshi-user-name"
+                type="text"
+                value={userName}
+                onChange={(e) => setUserName(e.target.value)}
+                placeholder="How MOSHI addresses you"
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14]/80 border border-white/10 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
+              />
+            </div>
 
-          {/* Voice */}
-          <div>
-            <label
-              htmlFor="myra-voice"
-              className="block text-[13px] text-[#EEEEEE] mb-1.5"
-            >
-              Voice
-            </label>
-            <select
-              id="myra-voice"
-              value={voice}
-              onChange={(e) => setVoice(e.target.value as VoiceName)}
-              className="w-full h-12 px-3.5 rounded-xl bg-[#111111] border border-[#333333] text-[13px] text-[#EEEEEE] focus:outline-none focus:border-[#FF1744]"
-            >
-              {VOICE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value} className="bg-[#111111]">
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </div>
+            <div>
+              <label
+                htmlFor="moshi-model"
+                className="block text-xs text-slate-300 mb-1.5"
+              >
+                AI Model Profile
+              </label>
+              <select
+                id="moshi-model"
+                value={modelOption}
+                onChange={(e) => setModelOption(e.target.value as ModelOption)}
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14]/80 border border-white/10 text-sm text-slate-100 focus:outline-none focus:border-teal-400"
+              >
+                {MODEL_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value} className="bg-[#0B141E]">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-          {/* Personality */}
-          <div>
-            <span className="block text-[13px] text-[#EEEEEE] mb-2">Personality</span>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'gf', label: 'GF Mode' },
-                  { id: 'professional', label: 'Professional' },
-                  { id: 'assistant', label: 'Assistant' },
-                ] as { id: PersonalityMode; label: string }[]
-              ).map((mode) => {
-                const selected = personality === mode.id;
-                return (
-                  <button
-                    key={mode.id}
-                    type="button"
-                    onClick={() => setPersonality(mode.id)}
-                    className={`h-11 px-3 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
-                      selected
-                        ? 'bg-[#330000] border-[#FF1744] text-[#EEEEEE]'
-                        : 'bg-[#111111] border-[#333333] text-[#AAAAAA] hover:border-[#555555]'
-                    }`}
-                  >
-                    {mode.label}
-                  </button>
-                );
-              })}
+            <div>
+              <label
+                htmlFor="moshi-voice"
+                className="block text-xs text-slate-300 mb-1.5"
+              >
+                Voice
+              </label>
+              <select
+                id="moshi-voice"
+                value={voice}
+                onChange={(e) => setVoice(e.target.value as VoiceName)}
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14]/80 border border-white/10 text-sm text-slate-100 focus:outline-none focus:border-teal-400"
+              >
+                {VOICE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value} className="bg-[#0B141E]">
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <span className="block text-xs text-slate-300 mb-2">
+                Personality Mode
+              </span>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'gf', label: 'Companion' },
+                    { id: 'professional', label: 'Professional' },
+                    { id: 'assistant', label: 'Assistant' },
+                  ] as { id: PersonalityMode; label: string }[]
+                ).map((mode) => {
+                  const selected = personality === mode.id;
+                  return (
+                    <button
+                      key={mode.id}
+                      type="button"
+                      onClick={() => setPersonality(mode.id)}
+                      className={`min-h-[44px] px-2.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                        selected
+                          ? 'bg-teal-400/20 border-teal-400/60 text-teal-200'
+                          : 'bg-[#070D14]/75 border-white/10 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {mode.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Appearance & Wardrobe */}
+            <div className="pt-1 space-y-4">
+              <div>
+                <span className="block text-xs text-slate-300 mb-2">
+                  Character Presentation
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {(
+                    [
+                      { id: 'full3d', label: 'Live 3D Full Body' },
+                      { id: 'portrait', label: 'Expression Portrait' },
+                    ] as { id: CharacterViewMode; label: string }[]
+                  ).map((mode) => {
+                    const active = characterView === mode.id;
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        onClick={() => setCharacterView(mode.id)}
+                        className={`min-h-[44px] px-3 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-teal-400/20 border-teal-400/60 text-teal-200'
+                            : 'bg-[#070D14]/75 border-white/10 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {mode.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs text-slate-300 mb-2">
+                  Wardrobe Outfit
+                </span>
+                <div className="grid grid-cols-2 gap-2">
+                  {OUTFIT_OPTIONS.map((item) => {
+                    const active = outfit === item.value;
+                    return (
+                      <button
+                        key={item.value}
+                        type="button"
+                        onClick={() => setOutfit(item.value)}
+                        className={`p-2 rounded-xl border text-left transition-colors cursor-pointer flex items-center gap-2.5 ${
+                          active
+                            ? 'bg-teal-400/20 border-teal-400/60 text-teal-100'
+                            : 'bg-[#070D14]/75 border-white/10 text-slate-300 hover:border-teal-400/35'
+                        }`}
+                      >
+                        <img
+                          src={MOSHI_FULLBODY_OUTFITS[item.value]}
+                          alt={item.label}
+                          className="w-9 h-12 rounded-lg object-cover object-top bg-[#060A0F] shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate">
+                            {item.label}
+                          </p>
+                          <p className="text-[11px] text-slate-400 truncate">
+                            {item.description}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <span className="block text-xs text-slate-300 mb-2">
+                  Lighting Accent
+                </span>
+                <div className="grid grid-cols-3 gap-2">
+                  {(['teal', 'cyan', 'ice'] as AccentTone[]).map((tone) => {
+                    const active = accentTone === tone;
+                    return (
+                      <button
+                        key={tone}
+                        type="button"
+                        onClick={() => setAccentTone(tone)}
+                        className={`min-h-[44px] px-2.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer whitespace-nowrap ${
+                          active
+                            ? 'bg-teal-400/20 border-teal-400/60 text-teal-200'
+                            : 'bg-[#070D14]/75 border-white/10 text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {ACCENT_TONE_STYLES[tone].name}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setReducedMotion((v) => !v)}
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14]/75 border border-white/10 hover:border-teal-400/35 flex items-center justify-between text-xs transition-colors cursor-pointer"
+              >
+                <span className="text-slate-200">Reduced Motion</span>
+                <span
+                  className={
+                    reducedMotion
+                      ? 'text-teal-300 font-mono'
+                      : 'text-slate-400 font-mono'
+                  }
+                >
+                  {reducedMotion ? 'On' : 'Off'}
+                </span>
+              </button>
             </div>
           </div>
 
-          {/* Prime Contacts */}
-          <div>
-            <span className="block text-[13px] text-[#EEEEEE] mb-2">
-              Prime Contacts
-            </span>
-            {primeContacts.length > 0 && (
-              <div className="space-y-2 mb-3">
-                {primeContacts.map((contact, idx) => (
-                  <div
-                    key={contact.id}
-                    className="flex items-center justify-between px-3.5 py-3 rounded-xl bg-[#1A0000] border border-[#FF1744]"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-bold text-[#EEEEEE] truncate">
-                        {contact.name}
-                        <span className="ml-2 text-[11px] font-mono font-normal text-[#888888]">
-                          #{idx + 1}
-                        </span>
-                      </p>
-                      <p className="text-xs text-[#AAAAAA] tabular-nums mt-0.5">
-                        {contact.number}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteContact(contact.id)}
-                      aria-label={`Delete ${contact.name}`}
-                      className="w-10 h-10 rounded-lg flex items-center justify-center text-[#AAAAAA] hover:text-[#FF1744] transition-colors cursor-pointer shrink-0"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+          {/* Column 2: Prime Contacts, Connection, Microphone & Privacy */}
+          <div className="space-y-6">
+            {/* Prime Contacts */}
+            <section className={`${MOSHI_GLASS_PANEL} rounded-3xl p-5 space-y-3.5`}>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-slate-100">
+                  Prime Contacts
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setShowAddDialog(true)}
+                  className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-xl bg-teal-400/15 border border-teal-400/35 text-xs font-medium text-teal-200 hover:bg-teal-400/25 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Add Contact</span>
+                </button>
               </div>
-            )}
-            <button
-              type="button"
-              onClick={() => setShowAddDialog(true)}
-              className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#1A0000] border border-[#FF1744] text-xs font-medium text-[#FF1744] hover:bg-[#330000] transition-colors cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>ADD PRIME CONTACT</span>
-            </button>
-          </div>
 
-          {/* System & Assistant Services */}
-          <div className="space-y-2.5 pt-1">
-            <span className="block text-[13px] text-[#EEEEEE]">
-              Services &amp; Permissions
-            </span>
+              {primeContacts.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  No prime contacts saved yet. Add contacts for quick voice
+                  call, SMS, and WhatsApp links.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {primeContacts.map((contact, idx) => (
+                    <div
+                      key={contact.id}
+                      className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#070D14]/75 border border-white/10"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-100 truncate">
+                          {contact.name}
+                          <span className="ml-2 text-xs font-mono text-slate-400">
+                            #{idx + 1}
+                          </span>
+                        </p>
+                        <p className="text-xs text-slate-400 tabular-nums mt-0.5">
+                          {contact.number}
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteContact(contact.id)}
+                        aria-label={`Delete ${contact.name}`}
+                        className="w-11 h-11 rounded-lg flex items-center justify-center text-slate-400 hover:text-rose-300 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
 
-            {/* Microphone Permission (Browser equivalent of Accessibility / Audio status) */}
-            <button
-              type="button"
-              onClick={onRequestMic}
-              className="w-full h-12 px-3.5 rounded-xl bg-[#111111] border border-[#333333] hover:border-[#555555] flex items-center justify-between text-[13px] transition-colors cursor-pointer"
-            >
-              <span className="text-[#EEEEEE]">Microphone Access</span>
-              <span
-                className={
-                  micPermission === 'granted'
-                    ? 'text-[#00E676] font-mono text-xs'
-                    : 'text-[#FF1744] font-mono text-xs'
-                }
+            {/* Connection, Microphone & Privacy */}
+            <section className={`${MOSHI_GLASS_PANEL} rounded-3xl p-5 space-y-2.5`}>
+              <h2 className="text-sm font-semibold text-slate-100 mb-1">
+                Connection, Microphone &amp; Privacy
+              </h2>
+
+              <div className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#070D14]/65 border border-white/10 flex items-center justify-between text-xs">
+                <span className="text-slate-300">Server &amp; Network</span>
+                <span className="font-mono text-teal-300">
+                  {!isOnline
+                    ? 'Offline'
+                    : hasApiKey
+                      ? 'Connected'
+                      : hasApiKey === false
+                        ? 'API Key Missing'
+                        : 'Checking'}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                onClick={onRequestMic}
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14]/75 border border-white/10 hover:border-teal-400/35 flex items-center justify-between text-xs transition-colors cursor-pointer"
               >
-                {micPermission === 'granted'
-                  ? 'Enabled'
-                  : micPermission === 'denied'
-                    ? 'Blocked — Enable in Browser'
-                    : 'Tap to Grant'}
-              </span>
-            </button>
+                <span className="text-slate-200">Microphone Access</span>
+                <span
+                  className={
+                    micPermission === 'granted'
+                      ? 'text-teal-300 font-mono'
+                      : 'text-amber-300 font-mono'
+                  }
+                >
+                  {micPermission === 'granted'
+                    ? 'Enabled'
+                    : micPermission === 'denied'
+                      ? 'Blocked in Browser'
+                      : 'Tap to Grant'}
+                </span>
+              </button>
 
-            {/* Floating Orb Overlay toggle (MyraOverlayService) */}
-            <button
-              type="button"
-              onClick={() => setOverlayEnabled((v) => !v)}
-              className="w-full h-12 px-3.5 rounded-xl bg-[#111111] border border-[#333333] hover:border-[#555555] flex items-center justify-between text-[13px] transition-colors cursor-pointer"
-            >
-              <span className="text-[#EEEEEE]">Floating Orb Overlay</span>
-              <span
-                className={
-                  overlayEnabled
-                    ? 'text-[#00E676] font-mono text-xs'
-                    : 'text-[#888888] font-mono text-xs'
-                }
+              <button
+                type="button"
+                onClick={() => setOverlayEnabled((v) => !v)}
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14]/75 border border-white/10 hover:border-teal-400/35 flex items-center justify-between text-xs transition-colors cursor-pointer"
               >
-                {overlayEnabled ? 'Active' : 'Off'}
-              </span>
-            </button>
+                <span className="text-slate-200">
+                  In-App Floating Companion Preview
+                </span>
+                <span
+                  className={
+                    overlayEnabled
+                      ? 'text-teal-300 font-mono'
+                      : 'text-slate-400 font-mono'
+                  }
+                >
+                  {overlayEnabled ? 'Active' : 'Off'}
+                </span>
+              </button>
 
-            {/* Wake Word toggle (WakeWordService) */}
-            <button
-              type="button"
-              onClick={() => speechSupported && setWakeWordEnabled((v) => !v)}
-              disabled={!speechSupported}
-              className="w-full h-12 px-3.5 rounded-xl bg-[#111111] border border-[#333333] hover:border-[#555555] disabled:opacity-50 flex items-center justify-between text-[13px] transition-colors cursor-pointer"
-            >
-              <span className="text-[#EEEEEE]">Wake Word (&ldquo;Hey Myra&rdquo;)</span>
-              <span
-                className={
-                  !speechSupported
-                    ? 'text-[#555555] font-mono text-xs'
+              <button
+                type="button"
+                onClick={() => speechSupported && setWakeWordEnabled((v) => !v)}
+                disabled={!speechSupported}
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14]/75 border border-white/10 hover:border-teal-400/35 disabled:opacity-50 flex items-center justify-between text-xs transition-colors cursor-pointer"
+              >
+                <span className="text-slate-200">
+                  Wake Word (&ldquo;Hey Myra&rdquo;)
+                </span>
+                <span
+                  className={
+                    !speechSupported
+                      ? 'text-slate-500 font-mono'
+                      : wakeWordEnabled
+                        ? 'text-teal-300 font-mono'
+                        : 'text-slate-400 font-mono'
+                  }
+                >
+                  {!speechSupported
+                    ? 'Unsupported'
                     : wakeWordEnabled
-                      ? 'text-[#00E676] font-mono text-xs'
-                      : 'text-[#888888] font-mono text-xs'
-                }
+                      ? 'Enabled'
+                      : 'Off'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const caller = primeContacts[0]?.name || 'Aarav';
+                  onSimulateIncomingCall(caller);
+                }}
+                className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14]/75 border border-white/10 hover:border-teal-400/40 flex items-center justify-between text-xs transition-colors cursor-pointer"
               >
-                {!speechSupported ? 'Browser Unsupported' : wakeWordEnabled ? 'Listening' : 'Off'}
-              </span>
-            </button>
+                <span className="text-slate-200 inline-flex items-center gap-2">
+                  <PhoneIncoming className="w-4 h-4 text-teal-300" />
+                  <span>Test Incoming Call Announcement</span>
+                </span>
+                <span className="text-teal-300 font-mono">
+                  {primeContacts[0]?.name || 'Aarav'}
+                </span>
+              </button>
 
-            {/* Incoming Call Announcement Test (CallMonitorService) */}
-            <button
-              type="button"
-              onClick={() => {
-                const caller = primeContacts[0]?.name || 'Aarav';
-                onSimulateIncomingCall(caller);
-                onClose();
-              }}
-              className="w-full h-12 px-3.5 rounded-xl bg-[#111111] border border-[#333333] hover:border-[#FF1744] flex items-center justify-between text-[13px] transition-colors cursor-pointer"
-            >
-              <span className="text-[#EEEEEE] inline-flex items-center gap-2">
-                <PhoneIncoming className="w-4 h-4 text-[#FF1744]" />
-                <span>Test Incoming Call Announcement</span>
-              </span>
-              <span className="text-[#FF1744] font-mono text-xs">
-                {primeContacts[0]?.name || 'Aarav'}
-              </span>
-            </button>
+              <div className="pt-2 flex items-start gap-2.5 text-[11px] text-slate-400 leading-relaxed">
+                <ShieldCheck className="w-4 h-4 text-teal-300 shrink-0 mt-0.5" />
+                <span>
+                  Audio streams only when you activate the microphone or wake
+                  word. API credentials remain on the server and are never
+                  stored in browser storage.
+                </span>
+              </div>
+            </section>
           </div>
+        </div>
 
-          {/* Save Button */}
-          <button
-            type="submit"
-            className="w-full h-[52px] mt-4 rounded-xl text-sm font-bold tracking-[0.2em] text-white cursor-pointer transition-opacity hover:opacity-95 active:scale-[0.99]"
-            style={{
-              background: 'linear-gradient(90deg, #FF1744 0%, #D500F9 100%)',
-            }}
-          >
-            SAVE SETTINGS
-          </button>
-        </form>
-      </div>
+        <button
+          type="submit"
+          className="w-full sm:w-auto min-w-[220px] min-h-[48px] px-6 rounded-2xl bg-teal-400 text-slate-950 text-sm font-semibold hover:bg-teal-300 transition-colors cursor-pointer active:scale-[0.99]"
+        >
+          Save Settings
+        </button>
+      </form>
 
-      {/* Add Prime Contact Sub-Dialog (dialog_add_prime_contact.xml) */}
+      {/* Add Prime Contact Dialog */}
       {showAddDialog && (
         <div
-          className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Prime Contact Add Karo"
+          aria-label="Add Prime Contact"
         >
           <form
             onSubmit={handleAddContact}
-            className="w-full max-w-sm bg-[#111111] border border-[#333333] rounded-2xl p-5 space-y-3"
+            className="w-full max-w-sm bg-[#0D151E] border border-teal-400/30 rounded-2xl p-5 space-y-3"
           >
             <div className="flex items-center justify-between mb-1">
-              <h2 className="text-base font-bold text-[#FF1744]">
+              <h2 className="text-base font-bold text-slate-100">
                 Add Prime Contact
               </h2>
               <button
                 type="button"
                 onClick={() => setShowAddDialog(false)}
                 aria-label="Close dialog"
-                className="w-9 h-9 rounded-full flex items-center justify-center text-[#888888] hover:text-[#EEEEEE] cursor-pointer"
+                className="w-10 h-10 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-100 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -371,7 +548,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => setNewName(e.target.value)}
               placeholder="Name"
               required
-              className="w-full h-12 px-3.5 rounded-xl bg-[#050505] border border-[#333333] text-[13px] text-[#EEEEEE] placeholder:text-[#555555] focus:outline-none focus:border-[#FF1744]"
+              className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14] border border-white/10 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
             />
             <input
               type="tel"
@@ -379,20 +556,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               onChange={(e) => setNewNumber(e.target.value)}
               placeholder="Phone Number"
               required
-              className="w-full h-12 px-3.5 rounded-xl bg-[#050505] border border-[#333333] text-[13px] text-[#EEEEEE] placeholder:text-[#555555] focus:outline-none focus:border-[#FF1744]"
+              className="w-full min-h-[46px] px-3.5 rounded-xl bg-[#070D14] border border-white/10 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-teal-400"
             />
 
             <div className="flex items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setShowAddDialog(false)}
-                className="h-10 px-4 rounded-xl text-xs font-medium text-[#AAAAAA] hover:text-[#EEEEEE] cursor-pointer"
+                className="min-h-[44px] px-4 rounded-xl text-xs font-medium text-slate-300 hover:text-slate-100 cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="h-10 px-5 rounded-xl bg-[#FF1744] text-xs font-semibold text-white hover:bg-[#D500F9] transition-colors cursor-pointer"
+                className="min-h-[44px] px-5 rounded-xl bg-teal-400 text-slate-950 text-xs font-semibold hover:bg-teal-300 transition-colors cursor-pointer"
               >
                 Add
               </button>
